@@ -98,6 +98,19 @@ describe("RoomService — sursis de reconnexion", () => {
     expect(room.ownerId).toBe(player.id);
   });
 
+  it("prefere un membre connecte a un plus ancien qui a perdu la connexion", () => {
+    const { room, owner, player } = roomWithTwoMembers();
+    const { member: last } = service.joinRoom(room.code, "Last") as {
+      member: Member;
+    };
+    service.markMemberConnected(room, last.id);
+    service.markMemberDisconnected(room, player.id);
+
+    service.removeMember(room, owner.id);
+
+    expect(room.ownerId).toBe(last.id);
+  });
+
   it("ferme la room quand le dernier membre ne revient pas", () => {
     const { room, member: solo } = service.createRoom("Solo");
     service.markMemberConnected(room, solo.id);

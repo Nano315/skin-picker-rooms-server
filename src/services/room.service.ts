@@ -5,6 +5,9 @@ import { AppError, ErrorCodes } from "../utils/errors";
 
 const GROUP_HISTORY_LIMIT = 3;
 
+/** "Legacy" regroupe 82 skins sans rapport entre eux : ce n'est pas un theme. */
+const LEGACY_SKIN_LINE_ID = 167;
+
 /**
  * Liste blanche des caracteres acceptes dans un prefixe de nom de bot.
  * Constantes (jamais construites depuis une entree utilisateur) et lineaires :
@@ -345,13 +348,9 @@ export class RoomService {
         continue;
       }
 
-      // 3. Le proprietaire a pu etre evince : promouvoir le plus ancien restant.
+      // 3. Le proprietaire a pu etre evince.
       if (!room.members.has(room.ownerId)) {
-        const next = Array.from(room.members.values()).sort((a, b) => {
-          if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-          return a.id.localeCompare(b.id);
-        })[0];
-        room.ownerId = next.id;
+        const next = this.promoteOwner(room);
         logger.info(`[sweep] Room ${room.code}: nouveau proprietaire ${next.name}`);
       }
 
@@ -397,20 +396,33 @@ export class RoomService {
 
     let newOwnerId: string | undefined;
     if (wasOwner) {
-      // Promote the oldest remaining member (smallest joinedAt). Deterministic
-      // tiebreak on member.id keeps behavior stable when two joinedAt values
-      // collide (e.g. same-tick joins in a test).
-      const next = Array.from(room.members.values()).sort((a, b) => {
-        if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
-        return a.id.localeCompare(b.id);
-      })[0];
-      room.ownerId = next.id;
+      const next = this.promoteOwner(room);
       newOwnerId = next.id;
       logger.info(`[Owner] Room ${room.code}: ${member.name} left, ${next.name} promoted`);
     }
 
     this.recomputeSynergy(room);
     return { roomClosed: false, newOwnerId };
+  }
+
+  /**
+   * Passe la propriete au plus ancien membre encore connecte. Un absent ne
+   * pourrait ni choisir le theme ni relancer l'equipe : il n'est promu que s'il
+   * ne reste personne d'autre.
+   */
+  private promoteOwner(room: Room): Member {
+    const isAway = (m: Member) =>
+      room.disconnectedMembers.has(m.id) || room.pendingMembers.has(m.id);
+    // Deterministic tiebreak on member.id keeps behavior stable when two
+    // joinedAt values collide (e.g. same-tick joins in a test).
+    const next = Array.from(room.members.values()).sort(
+      (a, b) =>
+        Number(isAway(a)) - Number(isAway(b)) ||
+        a.joinedAt - b.joinedAt ||
+        a.id.localeCompare(b.id)
+    )[0];
+    room.ownerId = next.id;
+    return next;
   }
 
   /**
@@ -516,7 +528,7 @@ export class RoomService {
 
     for (const member of readyMembers) {
       for (const opt of member.options!) {
-        if (opt.skinLineId != null) {
+        if (opt.skinLineId != null && opt.skinLineId !== LEGACY_SKIN_LINE_ID) {
           if (!allSkinLines.has(opt.skinLineId)) {
             allSkinLines.set(opt.skinLineId, {
               name: opt.skinLineName || `SkinLine ${opt.skinLineId}`,
@@ -572,23 +584,6 @@ export class RoomService {
   }
 
   /**
-   * Get available synergies filtering out recently used colors
-   */
-  public getAvailableSynergies(room: Room): ColorSynergy[] {
-    if (!room.synergy || room.synergy.colors.length === 0) {
-      return [];
-    }
-
-    const recentColors = room.history.map((h) => h.color);
-    const filtered = room.synergy.colors.filter(
-      (s) => !recentColors.includes(s.color)
-    );
-
-    // Fallback: if all synergies are in history, return all synergies
-    return filtered.length > 0 ? filtered : room.synergy.colors;
-  }
-
-  /**
    * Add a color combination to room history
    */
   public addToHistory(
@@ -612,20 +607,6 @@ export class RoomService {
     logger.debug(
       `[History] Room ${room.code}: Added color ${color} to history (${room.history.length}/${GROUP_HISTORY_LIMIT})`
     );
-  }
-
-  /**
-   * Get available skin line synergies filtering out recently used skin lines
-   */
-  public getAvailableSkinLineSynergies(room: Room): SkinLineSynergy[] {
-    if (!room.synergy?.skinLines?.length) return [];
-
-    const recentSkinLines = (room.skinLineHistory ?? []).map((h) => h.skinLineId);
-    const filtered = room.synergy.skinLines.filter(
-      (s) => !recentSkinLines.includes(s.skinLineId)
-    );
-
-    return filtered.length > 0 ? filtered : room.synergy.skinLines;
   }
 
   /**
@@ -656,60 +637,6 @@ export class RoomService {
   }
 
   /**
-   * Generate picks based on a random skin line synergy.
-   * chromaId is always 0 (base skin, no chroma).
-   */
-  public generateSkinLinePicks(
-    room: Room
-  ): { skinLineId: number; skinLineName: string; picks: Array<{ memberId: string; skinId: number; chromaId: number }> } | null {
-    const availableSkinLines = this.getAvailableSkinLineSynergies(room);
-    if (availableSkinLines.length === 0) return null;
-
-    const idx = randomInt(0, availableSkinLines.length);
-    const synergy = availableSkinLines[idx];
-
-    const picks: Array<{ memberId: string; skinId: number; chromaId: number }> = [];
-
-    for (const member of room.members.values()) {
-      if (member.lockedSkin) {
-        picks.push({ memberId: member.id, skinId: member.skinId, chromaId: member.chromaId });
-        continue;
-      }
-      if (!member.options || member.options.length === 0) {
-        picks.push({ memberId: member.id, skinId: member.skinId, chromaId: member.chromaId });
-        continue;
-      }
-
-      const opts = member.options.filter((o) => o.skinLineId === synergy.skinLineId);
-      if (opts.length === 0) {
-        picks.push({ memberId: member.id, skinId: member.skinId, chromaId: member.chromaId });
-        continue;
-      }
-
-      const optIdx = randomInt(0, opts.length);
-      const opt = opts[optIdx];
-
-      member.skinId = opt.skinId;
-      member.chromaId = 0;
-
-      picks.push({ memberId: member.id, skinId: opt.skinId, chromaId: 0 });
-    }
-
-    this.addSkinLineToHistory(room, synergy.skinLineId, synergy.skinLineName, picks);
-
-    room.activeSynergy = {
-      type: "skinLine",
-      skinLineId: synergy.skinLineId,
-      skinLineName: synergy.skinLineName,
-      timestamp: Date.now(),
-    };
-
-    logger.info(`[AutoApply] Room ${room.code}: Auto-applied skin line ${synergy.skinLineName}`);
-
-    return { skinLineId: synergy.skinLineId, skinLineName: synergy.skinLineName, picks };
-  }
-
-  /**
    * Apply a specific color synergy (owner-triggered via `request-group-reroll`).
    * Mirror of `applySkinLineSynergy` for the color path so the locked-member
    * skip and the active-synergy/history bookkeeping live in one place.
@@ -734,9 +661,10 @@ export class RoomService {
         picks.push({ memberId: m.id, skinId: m.skinId, chromaId: m.chromaId });
         continue;
       }
-      if (!m.isReady) continue;
+      // Pas encore pret, ou aucun skin : rien a lui changer.
+      if (!m.options?.length) continue;
 
-      const opts = (m.options ?? []).filter((o) => {
+      const opts = m.options.filter((o) => {
         let match = o.auraColor === color;
         if (skinLineId !== undefined) {
           match = match && o.skinLineId === skinLineId;
@@ -785,10 +713,8 @@ export class RoomService {
         picks.push({ memberId: member.id, skinId: member.skinId, chromaId: member.chromaId });
         continue;
       }
-      if (!member.options || member.options.length === 0) {
-        picks.push({ memberId: member.id, skinId: member.skinId, chromaId: member.chromaId });
-        continue;
-      }
+      // Pas encore pret, ou aucun skin : rien a lui changer.
+      if (!member.options?.length) continue;
 
       const opts = member.options.filter((o) => o.skinLineId === skinLineId);
       if (opts.length === 0) {
@@ -820,93 +746,54 @@ export class RoomService {
   }
 
   /**
-   * Check if all members have picked a champion and return true if auto-apply should trigger
+   * Vrai quand chacun a repondu pour son champion et qu'un theme reunit au moins
+   * deux joueurs. Un joueur sans aucun skin a repondu lui aussi : il garde le
+   * sien, sans priver les autres de leur combinaison.
    */
   public shouldAutoApply(room: Room): boolean {
-    const allMembers = Array.from(room.members.values());
-
-    // Need at least 2 members
-    if (allMembers.length < 2) return false;
-
-    // All members must have a champion selected (championId > 0)
-    const allHaveChampion = allMembers.every((m) => m.championId > 0);
-    if (!allHaveChampion) return false;
-
-    // All members must have options
-    const allHaveOptions = allMembers.every((m) => m.options && m.options.length > 0);
-    if (!allHaveOptions) return false;
-
-    // Must have at least one synergy available
-    const hasColorSynergies = this.getAvailableSynergies(room).length > 0;
-    const hasSkinLineSynergies = this.getAvailableSkinLineSynergies(room).length > 0;
-
-    if (!hasSkinLineSynergies && !hasColorSynergies) return false;
-
-    // Don't auto-apply if already applied recently (within last 5 seconds)
-    if (room.activeSynergy && Date.now() - room.activeSynergy.timestamp < 5000) {
-      return false;
-    }
-
-    return true;
-  }
-
-  public generateAutoApplyPicks(
-    room: Room
-  ): { color?: string; skinLineId?: number; skinLineName?: string; picks: Array<{ memberId: string; skinId: number; chromaId: number }> } | null {
-    // Try skin line first, fallback to color
-    const skinLineResult = this.generateSkinLinePicks(room);
-    if (skinLineResult) return skinLineResult;
-    return this.generateColorPicks(room);
+    return (
+      Array.from(room.members.values()).every((m) => m.isReady) &&
+      this.pickTheme(room) !== null
+    );
   }
 
   /**
-   * Generate picks based on a random color synergy (original behavior).
+   * Applique un des themes les plus partages : combinaison automatique, et
+   * "Reroll team" du proprietaire.
    */
-  private generateColorPicks(
+  public generateAutoApplyPicks(
     room: Room
-  ): { color: string; picks: Array<{ memberId: string; skinId: number; chromaId: number }> } | null {
-    const availableSynergies = this.getAvailableSynergies(room);
-    if (availableSynergies.length === 0) return null;
+  ): { color?: string; skinLineId?: number; skinLineName?: string; picks: Array<{ memberId: string; skinId: number; chromaId: number }> } | null {
+    const theme = this.pickTheme(room);
+    if (!theme) return null;
+    return theme.type === "skinLine"
+      ? this.applySkinLineSynergy(room, theme.skinLineId)
+      : this.applyColorSynergy(room, theme.color);
+  }
 
-    const idx = randomInt(0, availableSynergies.length);
-    const synergy = availableSynergies[idx];
-    const color = synergy.color;
+  /**
+   * Tire un theme parmi ceux qui reunissent le plus de joueurs. A egalite :
+   * d'abord un theme absent des dernieres combinaisons, puis une gamme plutot
+   * qu'une couleur.
+   */
+  private pickTheme(room: Room): SkinLineSynergy | ColorSynergy | null {
+    const themes = [
+      ...(room.synergy?.skinLines ?? []),
+      ...(room.synergy?.colors ?? []),
+    ];
+    if (themes.length === 0) return null;
 
-    const picks: Array<{ memberId: string; skinId: number; chromaId: number }> = [];
-
-    for (const m of room.members.values()) {
-      if (m.lockedSkin) {
-        picks.push({ memberId: m.id, skinId: m.skinId, chromaId: m.chromaId });
-        continue;
-      }
-      if (!m.options || m.options.length === 0) {
-        picks.push({ memberId: m.id, skinId: m.skinId, chromaId: m.chromaId });
-        continue;
-      }
-
-      const opts = m.options.filter((o) => o.auraColor === color);
-      if (opts.length === 0) {
-        picks.push({ memberId: m.id, skinId: m.skinId, chromaId: m.chromaId });
-        continue;
-      }
-
-      const optIdx = randomInt(0, opts.length);
-      const opt = opts[optIdx];
-
-      m.skinId = opt.skinId;
-      m.chromaId = opt.chromaId;
-
-      picks.push({ memberId: m.id, skinId: opt.skinId, chromaId: opt.chromaId });
-    }
-
-    this.addToHistory(room, color, picks);
-
-    room.activeSynergy = { type: "sameColor", color, timestamp: Date.now() };
-    room.activeColor = color;
-
-    logger.info(`[AutoApply] Room ${room.code}: Auto-applied color ${color}`);
-
-    return { color, picks };
+    const most = Math.max(...themes.map((t) => t.members.length));
+    const best = themes.filter((t) => t.members.length === most);
+    const fresh = best.filter((t) =>
+      t.type === "skinLine"
+        ? !room.skinLineHistory.some((h) => h.skinLineId === t.skinLineId)
+        : !room.history.some((h) => h.color === t.color)
+    );
+    const candidates = fresh.length > 0 ? fresh : best;
+    const lines = candidates.filter((t) => t.type === "skinLine");
+    const pool = lines.length > 0 ? lines : candidates;
+    return pool[randomInt(0, pool.length)];
   }
 
   public serializeRoom(room: Room) {

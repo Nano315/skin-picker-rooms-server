@@ -284,8 +284,9 @@ export function validateRequestGroupRerollPayload(
 
   if (
     !hasValidIdentity(p) ||
-    p.type !== "sameColor" ||
-    !isNonEmptyString(p.color, MAX_COLOR_LENGTH)
+    // Sans couleur, le serveur choisit lui-meme le theme ("Reroll team").
+    (p.color !== undefined &&
+      (p.type !== "sameColor" || !isNonEmptyString(p.color, MAX_COLOR_LENGTH)))
   ) {
     logger.warn(`[${eventName}] Invalid payload: missing required fields`);
     return { valid: false };
@@ -309,7 +310,6 @@ export function validateRequestGroupRerollPayload(
       roomId: p.roomId,
       memberId: p.memberId,
       memberToken: p.memberToken,
-      type: p.type,
       color: p.color,
       skinLineId: p.skinLineId as number | undefined,
       sourceMemberId: p.sourceMemberId as string | undefined,

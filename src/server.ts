@@ -234,6 +234,20 @@ function handleMemberDisconnect(roomId: string, memberId: string) {
   );
 }
 
+/** Diffuse une combinaison a toute la room. */
+function emitCombo(
+  roomId: string,
+  combo: NonNullable<ReturnType<RoomService["generateAutoApplyPicks"]>>,
+  meta: { autoApplied: boolean; sourceMemberId?: string }
+): void {
+  emitVersionedToRoom(io, roomId, "group-apply-combo", (version) =>
+    createGroupApplyComboPayload(
+      { type: combo.skinLineId ? "skinLine" : "sameColor", ...combo, ...meta },
+      version
+    )
+  );
+}
+
 function handleMemberLeave(roomId: string, memberId: string, reason: string) {
   const room = roomService.getRoom(roomId);
   if (!room) return;
@@ -318,8 +332,11 @@ io.on("connection", (socket) => {
     // options belong to the old champion and must not participate in synergy
     // calculations until the client resends owned-options for the new champion.
     if (member.championId !== championId) {
+      const hadOptions = !!member.options?.length;
       member.options = [];
       member.isReady = false;
+      // Sinon les themes proposes au proprietaire comptent encore ce joueur.
+      if (hadOptions) roomService.recomputeSynergy(room);
     }
 
     member.championId = championId;
@@ -352,6 +369,7 @@ io.on("connection", (socket) => {
     // `options` est deja valide element par element par
     // validateOwnedOptionsPayload (type, bornes, et cap a MAX_OPTIONS) : ce qui
     // arrive ici ne peut plus faire lever recomputeSynergy.
+    const alreadyAnswered = member.isReady && member.championId === championId;
     member.championId = championId;
     member.championAlias = championAlias ?? "";
     member.options = options;
@@ -361,22 +379,11 @@ io.on("connection", (socket) => {
 
     roomService.recomputeSynergy(room);
 
-    // Check if we should auto-apply (all members have champions and options)
-    if (roomService.shouldAutoApply(room)) {
+    // Une seule combinaison par room complete : un renvoi pour le meme champion
+    // ne doit pas rechanger le skin de tout le monde.
+    if (!alreadyAnswered && roomService.shouldAutoApply(room)) {
       const result = roomService.generateAutoApplyPicks(room);
-      if (result) {
-        // Emit auto-apply combo (color or skin line depending on syncMode)
-        emitVersionedToRoom(io, roomId, "group-apply-combo", (version) =>
-          createGroupApplyComboPayload({
-            type: result.skinLineId ? "skinLine" : "sameColor",
-            color: result.color,
-            skinLineId: result.skinLineId,
-            skinLineName: result.skinLineName,
-            picks: result.picks,
-            autoApplied: true,
-          }, version)
-        );
-      }
+      if (result) emitCombo(roomId, result, { autoApplied: true });
     }
 
     // Emit versioned room-state
@@ -471,7 +478,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("request-group-reroll", safeHandler<RequestGroupRerollPayload>("request-group-reroll", (payload) => {
-    const { roomId, memberId, memberToken, type, color, skinLineId, sourceMemberId } = payload;
+    const { roomId, memberId, memberToken, color, skinLineId, sourceMemberId } = payload;
 
     const room = roomService.getRoom(roomId);
     if (!room) {
@@ -492,7 +499,11 @@ io.on("connection", (socket) => {
       });
     }
 
-    const result = roomService.applyColorSynergy(room, color, skinLineId);
+    // Sans couleur, c'est "Reroll team" : le serveur choisit le theme.
+    const result =
+      color === undefined
+        ? roomService.generateAutoApplyPicks(room)
+        : roomService.applyColorSynergy(room, color, skinLineId);
     if (!result) {
       logger.warn(
         `[request-group-reroll] No synergy entry for color=${color} in room=${roomId}`
@@ -500,12 +511,7 @@ io.on("connection", (socket) => {
       return;
     }
 
-    emitVersionedToRoom(io, roomId, "group-apply-combo", (version) =>
-      createGroupApplyComboPayload(
-        { type, color, picks: result.picks, sourceMemberId, autoApplied: false },
-        version
-      )
-    );
+    emitCombo(roomId, result, { autoApplied: false, sourceMemberId });
 
     const serializedRoom = roomService.serializeRoom(room);
     emitVersionedToRoom(io, roomId, "room-state", (version) =>
@@ -641,15 +647,7 @@ io.on("connection", (socket) => {
     logger.info(`[apply-skin-line-synergy] Applied skin line ${result.skinLineName} in room ${room.code}`);
 
     // Broadcast combo
-    emitVersionedToRoom(io, roomId, "group-apply-combo", (version) =>
-      createGroupApplyComboPayload({
-        type: "skinLine",
-        skinLineId: result.skinLineId,
-        skinLineName: result.skinLineName,
-        picks: result.picks,
-        autoApplied: false,
-      }, version)
-    );
+    emitCombo(roomId, result, { autoApplied: false });
 
     // Broadcast updated room state
     const serializedRoom = roomService.serializeRoom(room);

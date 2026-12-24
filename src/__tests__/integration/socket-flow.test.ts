@@ -458,6 +458,80 @@ describe('Socket.io Integration Flow', () => {
     });
   });
 
+  describe('team combination', () => {
+    const line = (skinLineId: number, skinId: number) => ({
+      skinId, chromaId: 0, auraColor: null, skinLineId, skinLineName: `Line ${skinLineId}`,
+    });
+    const next = (socket: ClientSocket, event: string) =>
+      new Promise<any>((resolve) => socket.once(event, resolve));
+    const owner = () => ({ roomId, memberId: member1Id, memberToken: member1Token });
+    const player = () => ({ roomId, memberId: member2Id, memberToken: member2Token });
+    let combos: any[];
+
+    /** Deux joueurs connectes a la room ; les combinaisons recues sont comptees. */
+    beforeEach(async () => {
+      clientSocket1 = Client(`http://localhost:${port}`, { forceNew: true });
+      clientSocket2 = Client(`http://localhost:${port}`, { forceNew: true });
+      await send(clientSocket1, 'join-room', owner());
+      await send(clientSocket2, 'join-room', player());
+      combos = [];
+      clientSocket1.on('group-apply-combo', (combo) => combos.push(combo));
+    });
+
+    /**
+     * Emet puis attend l'etat de room qui suit. Toujours lu sur le premier
+     * joueur : chaque socket recoit aussi les etats dus aux autres.
+     */
+    async function send(socket: ClientSocket, event: string, payload: object) {
+      const state = next(clientSocket1, 'room-state');
+      socket.emit(event, payload);
+      return state;
+    }
+
+    it('applies one combination once everyone has answered, even without a skin', async () => {
+      const joined = await request(httpServer).post('/rooms/join').send({ code: roomCode, name: 'Zed' });
+      const zed = { roomId, memberId: joined.body.memberId, memberToken: joined.body.memberToken };
+
+      await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
+      await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
+      expect(combos).toHaveLength(0);
+
+      await send(clientSocket2, 'owned-options', { ...zed, championId: 3, options: [] });
+      expect(combos).toHaveLength(1);
+      expect(combos[0]).toMatchObject({ type: 'skinLine', skinLineId: 10, autoApplied: true });
+
+      // Un renvoi pour le meme champion ne rechange pas les skins de l'equipe.
+      await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
+      expect(combos).toHaveLength(1);
+    });
+
+    it('lets the owner reroll the team without naming a theme', async () => {
+      await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
+      await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
+      combos.length = 0;
+
+      await send(clientSocket1, 'request-group-reroll', owner());
+
+      expect(combos).toHaveLength(1);
+      expect(combos[0]).toMatchObject({ type: 'skinLine', skinLineId: 10, autoApplied: false });
+      expect(combos[0].picks.map((p: any) => p.skinId)).toEqual([100, 200]);
+
+      const refused = next(clientSocket2, 'error');
+      clientSocket2.emit('request-group-reroll', player());
+      expect((await refused).code).toBe('UNAUTHORIZED');
+      expect(combos).toHaveLength(1);
+    });
+
+    it('drops the themes of a player who changes champion', async () => {
+      await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
+      const before = await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
+      expect(before.synergy.skinLines).toHaveLength(1);
+
+      const after = await send(clientSocket2, 'update-selection', { ...player(), championId: 0, skinId: 0, chromaId: 0 });
+      expect(after.synergy.skinLines).toHaveLength(0);
+    });
+  });
+
   describe('send-room-invite already_in_room check', () => {
     // Regression: the previous implementation compared Member.id (a random UUID
     // generated per room membership) against targetPuuid and never matched,

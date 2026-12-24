@@ -39,8 +39,8 @@ export interface RequestGroupRerollPayload {
   roomId: string;
   memberId: string;
   memberToken: string;
-  type: "sameColor";
-  color: string;
+  /** Absent : le serveur choisit un des themes les plus partages. */
+  color?: string;
   skinLineId?: number;
   sourceMemberId?: string;
 }

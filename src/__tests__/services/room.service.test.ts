@@ -546,68 +546,85 @@ describe('RoomService', () => {
     });
   });
 
-  describe('getAvailableSynergies', () => {
-    it('should return all synergies when history is empty', () => {
-      const { room, member: owner } = service.createRoom('Owner');
-      const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
+  describe('theme choice', () => {
+    const line = (skinLineId: number, skinId = skinLineId) => ({
+      skinId, chromaId: 0, auraColor: null, skinLineId, skinLineName: `Line ${skinLineId}`,
+    });
+    const color = (auraColor: string, skinId = 1) => ({ skinId, chromaId: 0, auraColor });
 
-      owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
-      player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Blue' }];
+    /** Room dont chaque joueur a repondu avec ces skins. */
+    function roomWith(...hands: any[][]) {
+      const { room, member } = service.createRoom('P1');
+      const members: any[] = [member];
+      for (let i = 1; i < hands.length; i++) {
+        members.push((service.joinRoom(room.code, `P${i + 1}`) as any).member);
+      }
+      members.forEach((m, i) => Object.assign(m, { championId: i + 1, options: hands[i], isReady: true }));
       service.recomputeSynergy(room);
+      return { room, members };
+    }
 
-      const available = service.getAvailableSynergies(room);
+    /** Themes sortis sur 40 tirages, sans memoire d'un tirage a l'autre. */
+    function draws(room: any): string[] {
+      const seen = new Set<string>();
+      for (let i = 0; i < 40; i++) {
+        room.history = [];
+        room.skinLineHistory = [];
+        const result = service.generateAutoApplyPicks(room)!;
+        seen.add(result.skinLineName ?? result.color!);
+      }
+      return [...seen].sort();
+    }
 
-      expect(available).toHaveLength(1);
-      expect(available[0].color).toBe('Blue');
+    it('only draws among the themes shared by the most players', () => {
+      const { room } = roomWith(
+        [line(10), line(20), line(30)],
+        [line(10), line(20), line(30)],
+        [line(10), line(20)]
+      );
+      expect(draws(room)).toEqual(['Line 10', 'Line 20']);
     });
 
-    it('should filter out recently used colors', () => {
-      const { room, member: owner } = service.createRoom('Owner');
-      const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
-
-      owner.options = [
-        { skinId: 1, chromaId: 1, auraColor: 'Blue' },
-        { skinId: 2, chromaId: 2, auraColor: 'Red' }
-      ];
-      player2.options = [
-        { skinId: 3, chromaId: 3, auraColor: 'Blue' },
-        { skinId: 4, chromaId: 4, auraColor: 'Red' }
-      ];
-      service.recomputeSynergy(room);
-
-      // Add Blue to history
-      service.addToHistory(room, 'Blue', []);
-
-      const available = service.getAvailableSynergies(room);
-
-      expect(available).toHaveLength(1);
-      expect(available[0].color).toBe('Red');
+    it('takes a color shared by everyone over a skin line shared by two', () => {
+      const { room } = roomWith([line(10), color('Blue')], [line(10), color('Blue')], [color('Blue')]);
+      expect(draws(room)).toEqual(['Blue']);
     });
 
-    it('should return all synergies as fallback when all colors are in history', () => {
-      const { room, member: owner } = service.createRoom('Owner');
-      const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
-
-      owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
-      player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Blue' }];
-      service.recomputeSynergy(room);
-
-      // Add Blue to history (the only synergy)
-      service.addToHistory(room, 'Blue', []);
-
-      const available = service.getAvailableSynergies(room);
-
-      // Fallback: should return Blue even though it's in history
-      expect(available).toHaveLength(1);
-      expect(available[0].color).toBe('Blue');
+    it('takes the skin line on a tie, without chroma', () => {
+      const { room } = roomWith([line(10), color('Blue')], [line(10), color('Blue')]);
+      expect(draws(room)).toEqual(['Line 10']);
+      expect(service.generateAutoApplyPicks(room)!.picks.every((p) => p.chromaId === 0)).toBe(true);
     });
 
-    it('should return empty array when no synergies exist', () => {
-      const { room } = service.createRoom('Owner');
+    it('never offers Legacy', () => {
+      const { room } = roomWith([line(167)], [line(167)]);
+      expect(room.synergy?.skinLines).toEqual([]);
+      expect(service.generateAutoApplyPicks(room)).toBeNull();
+    });
 
-      const available = service.getAvailableSynergies(room);
+    it('avoids the last themes when another one is shared as much', () => {
+      const { room } = roomWith([line(10), color('Blue')], [line(10), color('Blue')]);
+      expect(service.generateAutoApplyPicks(room)?.skinLineId).toBe(10);
+      expect(service.generateAutoApplyPicks(room)?.color).toBe('Blue');
+    });
 
-      expect(available).toHaveLength(0);
+    it('repeats the best theme rather than falling back to a less shared one', () => {
+      const { room } = roomWith([line(10), line(20)], [line(10), line(20)], [line(10)]);
+      for (let i = 0; i < 5; i++) {
+        expect(service.generateAutoApplyPicks(room)?.skinLineId).toBe(10);
+      }
+    });
+
+    it.each([
+      ['has not locked in yet ("Start without Zed")', { championId: 0, isReady: false }],
+      ['owns no skin', {}],
+    ])('leaves alone a player who %s', (_case, zed) => {
+      const { room, members } = roomWith([line(10)], [line(10)], []);
+      Object.assign(members[2], zed);
+
+      const picks = service.generateAutoApplyPicks(room)!.picks;
+
+      expect(picks.map((p) => p.memberId)).toEqual([members[0].id, members[1].id]);
     });
   });
 
@@ -615,6 +632,7 @@ describe('RoomService', () => {
     it('should return false when less than 2 members', () => {
       const { room, member: owner } = service.createRoom('Owner');
       owner.championId = 1;
+      owner.isReady = true;
       owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
 
       expect(service.shouldAutoApply(room)).toBe(false);
@@ -625,21 +643,41 @@ describe('RoomService', () => {
       const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
 
       owner.championId = 1;
+      owner.isReady = true;
       owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
       player2.championId = 0; // No champion
+      player2.isReady = false;
       player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Blue' }];
 
       service.recomputeSynergy(room);
       expect(service.shouldAutoApply(room)).toBe(false);
     });
 
-    it('should return false when not all members have options', () => {
+    it('should not wait for a member who owns no skin', () => {
+      const { room, member: owner } = service.createRoom('Owner');
+      const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
+      const { member: player3 } = service.joinRoom(room.code, 'Player3') as { room: any, member: any };
+
+      const blue = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
+      Object.assign(owner, { championId: 1, options: blue, isReady: true });
+      Object.assign(player2, { championId: 2, options: blue, isReady: true });
+      Object.assign(player3, { championId: 3, options: [], isReady: false });
+      service.recomputeSynergy(room);
+      expect(service.shouldAutoApply(room)).toBe(false); // n'a pas encore repondu
+
+      player3.isReady = true;
+      expect(service.shouldAutoApply(room)).toBe(true);
+    });
+
+    it('should return false when nobody else has options', () => {
       const { room, member: owner } = service.createRoom('Owner');
       const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
 
       owner.championId = 1;
+      owner.isReady = true;
       owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
       player2.championId = 2;
+      player2.isReady = true;
       player2.options = []; // No options
 
       service.recomputeSynergy(room);
@@ -651,8 +689,10 @@ describe('RoomService', () => {
       const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
 
       owner.championId = 1;
+      owner.isReady = true;
       owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
       player2.championId = 2;
+      player2.isReady = true;
       player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Red' }]; // Different color
 
       service.recomputeSynergy(room);
@@ -664,29 +704,14 @@ describe('RoomService', () => {
       const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
 
       owner.championId = 1;
+      owner.isReady = true;
       owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
       player2.championId = 2;
+      player2.isReady = true;
       player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Blue' }];
 
       service.recomputeSynergy(room);
       expect(service.shouldAutoApply(room)).toBe(true);
-    });
-
-    it('should return false when recently applied', () => {
-      const { room, member: owner } = service.createRoom('Owner');
-      const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
-
-      owner.championId = 1;
-      owner.options = [{ skinId: 1, chromaId: 1, auraColor: 'Blue' }];
-      player2.championId = 2;
-      player2.options = [{ skinId: 2, chromaId: 2, auraColor: 'Blue' }];
-
-      service.recomputeSynergy(room);
-
-      // Simulate recent apply
-      room.activeSynergy = { type: 'sameColor', color: 'Blue', timestamp: Date.now() };
-
-      expect(service.shouldAutoApply(room)).toBe(false);
     });
   });
 
@@ -812,78 +837,6 @@ describe('RoomService', () => {
       return { room, owner, player2 };
     }
 
-    describe('generateSkinLinePicks', () => {
-      it('should generate picks from a shared skin line', () => {
-        const { room, owner, player2 } = setupRoomWithSkinLines();
-
-        const result = service.generateSkinLinePicks(room);
-
-        expect(result).not.toBeNull();
-        expect(result?.skinLineId).toBe(10);
-        expect(result?.skinLineName).toBe('Star Guardian');
-        expect(result?.picks).toHaveLength(2);
-      });
-
-      it('should always set chromaId to 0 in skin line picks', () => {
-        const { room } = setupRoomWithSkinLines();
-
-        const result = service.generateSkinLinePicks(room);
-
-        expect(result).not.toBeNull();
-        for (const pick of result!.picks) {
-          expect(pick.chromaId).toBe(0);
-        }
-      });
-
-      it('should update member skinId and set chromaId to 0', () => {
-        const { room, owner, player2 } = setupRoomWithSkinLines();
-
-        service.generateSkinLinePicks(room);
-
-        expect(owner.skinId).toBe(100); // Star Guardian skin
-        expect(owner.chromaId).toBe(0);
-        expect(player2.skinId).toBe(200);
-        expect(player2.chromaId).toBe(0);
-      });
-
-      it('should set activeSynergy with type skinLine', () => {
-        const { room } = setupRoomWithSkinLines();
-
-        service.generateSkinLinePicks(room);
-
-        expect(room.activeSynergy).toBeDefined();
-        expect(room.activeSynergy?.type).toBe('skinLine');
-        expect(room.activeSynergy?.skinLineId).toBe(10);
-        expect(room.activeSynergy?.skinLineName).toBe('Star Guardian');
-      });
-
-      it('should add to skinLineHistory', () => {
-        const { room } = setupRoomWithSkinLines();
-
-        service.generateSkinLinePicks(room);
-
-        expect(room.skinLineHistory).toHaveLength(1);
-        expect(room.skinLineHistory[0].skinLineId).toBe(10);
-      });
-
-      it('should return null when no skin line synergies exist', () => {
-        const { room, member: owner } = service.createRoom('Owner');
-        const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
-
-        owner.championId = 1;
-        owner.options = [{ skinId: 100, chromaId: 10, auraColor: 'Blue' }]; // No skinLineId
-        player2.championId = 2;
-        player2.options = [{ skinId: 200, chromaId: 20, auraColor: 'Blue' }];
-
-        service.recomputeSynergy(room);
-        const result = service.generateSkinLinePicks(room);
-
-        expect(result).toBeNull();
-      });
-    });
-
-
-
     describe('skin line history management', () => {
       it('should initialize room with empty skinLineHistory', () => {
         const { room } = service.createRoom('Owner');
@@ -914,46 +867,6 @@ describe('RoomService', () => {
         expect(room.skinLineHistory.map(h => h.skinLineId)).toEqual([20, 30, 40]);
       });
 
-      it('should filter recently used skin lines from available synergies', () => {
-        const { room } = setupRoomWithSkinLines();
-
-        // Add Star Guardian to history
-        service.addSkinLineToHistory(room, 10, 'Star Guardian', []);
-
-        // Star Guardian synergy should be filtered out (but it's the only one, so fallback)
-        const available = service.getAvailableSkinLineSynergies(room);
-
-        // Since Star Guardian is the only skin line synergy, fallback returns all
-        expect(available).toHaveLength(1);
-        expect(available[0].skinLineId).toBe(10);
-      });
-
-      it('should filter used skin lines when alternatives exist', () => {
-        const { room, member: owner } = service.createRoom('Owner');
-        const { member: player2 } = service.joinRoom(room.code, 'Player2') as { room: any, member: any };
-
-        owner.championId = 1;
-        owner.options = [
-          { skinId: 100, chromaId: 0, auraColor: null, skinLineId: 10, skinLineName: 'Star Guardian' },
-          { skinId: 101, chromaId: 0, auraColor: null, skinLineId: 20, skinLineName: 'PROJECT' },
-        ];
-        player2.championId = 2;
-        player2.options = [
-          { skinId: 200, chromaId: 0, auraColor: null, skinLineId: 10, skinLineName: 'Star Guardian' },
-          { skinId: 201, chromaId: 0, auraColor: null, skinLineId: 20, skinLineName: 'PROJECT' },
-        ];
-
-        service.recomputeSynergy(room);
-
-        // Add Star Guardian to history
-        service.addSkinLineToHistory(room, 10, 'Star Guardian', []);
-
-        const available = service.getAvailableSkinLineSynergies(room);
-
-        expect(available).toHaveLength(1);
-        expect(available[0].skinLineId).toBe(20);
-        expect(available[0].skinLineName).toBe('PROJECT');
-      });
     });
 
     describe('applySkinLineSynergy', () => {

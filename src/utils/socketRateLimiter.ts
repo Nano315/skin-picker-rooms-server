@@ -23,10 +23,10 @@ const GLOBAL_REFILL_PER_SEC = 20;
  * Evenements dont le traitement est couteux cote serveur : ils declenchent un
  * recalcul de synergie et/ou une generation de picks rediffusee a toute la room.
  *
- * `update-selection` en est volontairement ABSENT. Il ne recalcule pas la
- * synergie (il ecrit des champs puis rediffuse l'etat), et surtout il est emis
- * a CHAQUE changement de selection sans debounce cote client
- * (`useRooms.ts`, effet sur `[joined, selection]`). Le classer ici throttlait un
+ * `update-selection` en est volontairement ABSENT. Il ne recalcule la synergie
+ * que pour retirer des options recues par `owned-options`, deja limite ici, et
+ * surtout il est emis a CHAQUE changement de selection sans debounce cote client
+ * (`RoomSyncConnector`, effet sur `[joined, selection]`). Le classer ici throttlait un
  * joueur qui enchaine les rerolls — c'est-a-dire l'interaction principale de
  * l'application. Il reste couvert par le seau global.
  */
