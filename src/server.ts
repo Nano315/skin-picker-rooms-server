@@ -44,6 +44,7 @@ import type {
   KickMemberPayload,
   IdentifyPayload,
   SendRoomInvitePayload,
+  DeclineRoomInvitePayload,
 } from "./types";
 
 const app = express();
@@ -185,6 +186,19 @@ setInterval(() => {
   }
 }, INVITE_CLEANUP_INTERVAL_MS);
 
+/** Invitations sans reponse : `${expediteur}:${cible}` -> code de la room. */
+const pendingInvites = new Map<string, string>();
+
+/** Previent les invites dont la room n'existe plus. */
+function closeOrphanInvites(): void {
+  for (const [key, roomCode] of pendingInvites) {
+    if (roomService.getRoomByCode(roomCode)) continue;
+    pendingInvites.delete(key);
+    const [, targetPuuid] = key.split(":");
+    io.to(`user:${targetPuuid}`).emit("room-invite-closed", { roomCode });
+  }
+}
+
 /**
  * Retire du canal Socket.IO TOUS les sockets rattaches a un membre.
  *
@@ -215,10 +229,7 @@ function evictMemberSockets(roomId: string, memberId: string): void {
 
 /**
  * Chute de socket d'un membre connecte : on ouvre le sursis de reconnexion au
- * lieu de le retirer.
- *
- * Rien n'est diffuse aux autres membres : pour eux, la room ne change pas. Si
- * le membre revient dans le sursis, personne n'aura rien vu ; s'il ne revient
+ * lieu de le retirer. Les autres le voient absent (`away`) ; s'il ne revient
  * pas, `sweep` le retire et diffusera l'etat a ce moment-la.
  *
  * Le socket a deja ete retire de `socketToMember` par l'appelant, donc plus
@@ -228,10 +239,21 @@ function handleMemberDisconnect(roomId: string, memberId: string) {
   const room = roomService.getRoom(roomId);
   if (!room) return;
 
+  // Apres une coupure, l'ancien socket tombe souvent APRES le retour du joueur.
+  // Le marquer absent l'expulserait 90 s plus tard alors qu'il est connecte.
+  for (const other of socketToMember.values()) {
+    if (other.memberId === memberId) return;
+  }
+
   if (!roomService.markMemberDisconnected(room, memberId)) return;
 
   logger.debug(
     `[socket] Membre ${memberId} de la room ${room.code} en sursis de reconnexion`
+  );
+
+  const serializedRoom = roomService.serializeRoom(room);
+  emitVersionedToRoom(io, roomId, "room-state", (version) =>
+    createRoomStatePayload(serializedRoom, version)
   );
 }
 
@@ -261,6 +283,7 @@ function handleMemberLeave(roomId: string, memberId: string, reason: string) {
     // no one left to inherit) and disconnect any stragglers in the room.
     io.to(roomId).emit("room-closed", { reason: result.reason });
     io.in(roomId).disconnectSockets(true);
+    closeOrphanInvites();
     return;
   }
 
@@ -336,6 +359,9 @@ io.on("connection", (socket) => {
       const hadOptions = !!member.options?.length;
       member.options = [];
       member.isReady = false;
+      // Le theme applique valait pour l'ancien champion.
+      room.activeSynergy = undefined;
+      room.activeColor = undefined;
       // Sinon les themes proposes au proprietaire comptent encore ce joueur.
       if (hadOptions) roomService.recomputeSynergy(room);
     }
@@ -895,12 +921,31 @@ io.on("connection", (socket) => {
       // 7. Confirm to sender
       socket.emit("invite-sent", { targetPuuid });
 
-      // 8. Update rate limit
+      // 8. Update rate limit, and wait for an answer
       inviteRateLimits.set(rateLimitKey, Date.now());
+      pendingInvites.set(rateLimitKey, roomCode);
 
       logger.info(`[invite] ${senderName} invited ${targetPuuid} to room ${roomCode}`);
     } catch (err) {
       logger.error("[invite] Error processing invite", err);
+    }
+  });
+
+  // Refus explicite : l'expediteur le sait, au lieu d'attendre une reponse.
+  socket.on("decline-room-invite", (payload: DeclineRoomInvitePayload) => {
+    try {
+      // Handler hors safeHandler : rate limit explicite.
+      if (!rateLimiter.allow("decline-room-invite")) return;
+
+      const puuid = presenceManager.getPuuidBySocketId(socket.id);
+      const fromPuuid = payload?.fromPuuid;
+      if (!puuid || !isValidPuuid(fromPuuid)) return;
+
+      // Seul le destinataire d'une invitation sans reponse peut la refuser.
+      if (!pendingInvites.delete(`${fromPuuid}:${puuid}`)) return;
+      io.to(`user:${fromPuuid}`).emit("invite-declined", { targetPuuid: puuid });
+    } catch (err) {
+      logger.error("[invite] Error processing decline", err);
     }
   });
 });
@@ -931,6 +976,7 @@ if (process.env.NODE_ENV !== "test") {
         io.to(roomId).emit("room-closed", { reason: "inactive" });
         io.in(roomId).disconnectSockets(true);
       }
+      closeOrphanInvites();
 
       if (membersEvicted > 0 || roomsClosed > 0) {
         logger.info(

@@ -803,7 +803,10 @@ export class RoomService {
       ownerId: room.ownerId,
       // Strip the per-member secret token before broadcasting to the room.
       members: Array.from(room.members.values()).map(
-        ({ token: _token, ...publicMember }) => publicMember
+        ({ token: _token, ...publicMember }) => ({
+          ...publicMember,
+          away: room.disconnectedMembers.has(publicMember.id),
+        })
       ),
       synergy: room.synergy ?? { colors: [], skinLines: [] },
       activeSynergy: room.activeSynergy,

@@ -526,9 +526,109 @@ describe('Socket.io Integration Flow', () => {
       await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
       const before = await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
       expect(before.synergy.skinLines).toHaveLength(1);
+      expect(before.activeSynergy).toMatchObject({ skinLineId: 10 });
 
       const after = await send(clientSocket2, 'update-selection', { ...player(), championId: 0, skinId: 0, chromaId: 0 });
       expect(after.synergy.skinLines).toHaveLength(0);
+      expect(after.activeSynergy).toBeUndefined();
+    });
+  });
+
+  describe('a player who loses the connection', () => {
+    const connect = () => Client(`http://localhost:${port}`, { forceNew: true, query: { clientVersion: 4 } });
+    const next = (socket: ClientSocket, event: string) =>
+      new Promise<any>((resolve) => socket.once(event, resolve));
+    const player2 = (state: any) => state.members.find((m: any) => m.id === member2Id);
+
+    beforeEach(async () => {
+      clientSocket1 = connect();
+      clientSocket2 = connect();
+      const owner = next(clientSocket1, 'room-state');
+      clientSocket1.emit('join-room', { roomId, memberId: member1Id, memberToken: member1Token });
+      await owner;
+      const joined = next(clientSocket1, 'room-state');
+      clientSocket2.emit('join-room', { roomId, memberId: member2Id, memberToken: member2Token });
+      expect(player2(await joined).away).toBe(false);
+    });
+
+    it('is shown as away until they come back', async () => {
+      const lost = next(clientSocket1, 'room-state');
+      clientSocket2.disconnect();
+      expect(player2(await lost).away).toBe(true);
+
+      const back = next(clientSocket1, 'room-state');
+      clientSocket2 = connect();
+      clientSocket2.emit('join-room', { roomId, memberId: member2Id, memberToken: member2Token });
+      expect(player2(await back).away).toBe(false);
+    });
+
+    it('stays present when the old socket drops after the new one joined', async () => {
+      const old = clientSocket2;
+      const rejoined = next(clientSocket1, 'room-state');
+      clientSocket2 = connect();
+      clientSocket2.emit('join-room', { roomId, memberId: member2Id, memberToken: member2Token });
+      await rejoined;
+
+      const dropped = next(io.sockets.sockets.get(old.id!) as unknown as ClientSocket, 'disconnect');
+      old.disconnect();
+      await dropped;
+
+      expect(RoomService.getInstance().getRoom(roomId)!.disconnectedMembers.size).toBe(0);
+    });
+  });
+
+  describe('room invitations', () => {
+    // Nouveaux joueurs a chaque test : la limite de 10 s par ami survit d'un
+    // test a l'autre.
+    let round = 0;
+    const puuid = (name: string) => `puuid-${name}-${String(round).padStart(20, '0')}`;
+    let strangerSocket: ClientSocket;
+
+    const next = (socket: ClientSocket, event: string) =>
+      new Promise<any>((resolve) => socket.once(event, resolve));
+
+    async function identify(name: string, friends: string[]) {
+      const socket = Client(`http://localhost:${port}`, { forceNew: true });
+      const confirmed = next(socket, 'identity-confirmed');
+      socket.emit('identify', { puuid: puuid(name), summonerName: name, friends: friends.map(puuid) });
+      await confirmed;
+      return socket;
+    }
+
+    /** Le proprietaire invite un ami ; un troisieme joueur regarde. */
+    beforeEach(async () => {
+      round++;
+      clientSocket1 = await identify('inviter', ['friend', 'stranger']);
+      clientSocket2 = await identify('friend', ['inviter']);
+      strangerSocket = await identify('stranger', ['inviter']);
+
+      const received = next(clientSocket2, 'room-invite-received');
+      clientSocket1.emit('send-room-invite', { targetPuuid: puuid('friend'), roomCode });
+      expect((await received).roomCode).toBe(roomCode);
+    });
+
+    afterEach(() => strangerSocket.disconnect());
+
+    it('tells the inviter when the invited friend declines, and nobody else can', async () => {
+      const declined: string[] = [];
+      clientSocket1.on('invite-declined', ({ targetPuuid }) => declined.push(targetPuuid));
+
+      strangerSocket.emit('decline-room-invite', { fromPuuid: puuid('inviter') });
+      const answer = next(clientSocket1, 'invite-declined');
+      clientSocket2.emit('decline-room-invite', { fromPuuid: puuid('inviter') });
+      await answer;
+
+      expect(declined).toEqual([puuid('friend')]);
+    });
+
+    it('tells the invited friend when the room closes', async () => {
+      const closed = next(clientSocket2, 'room-invite-closed');
+      const auth = { roomId, memberId: member1Id, memberToken: member1Token };
+      clientSocket1.emit('join-room', auth);
+      clientSocket1.emit('leave-room', { roomId, memberId: member2Id, memberToken: member2Token });
+      clientSocket1.emit('leave-room', auth);
+
+      expect((await closed).roomCode).toBe(roomCode);
     });
   });
 

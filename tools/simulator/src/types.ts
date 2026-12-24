@@ -38,7 +38,7 @@ export interface SimulatorState {
   nextClientId: number;
 }
 
-// --- Server room-state payload (mirror of backend v3, used for the
+// --- Server room-state payload (mirror of backend v4, used for the
 //     locally-cached snapshot the pilot menu reads from) ---
 
 export interface RoomStateMember {
@@ -51,6 +51,8 @@ export interface RoomStateMember {
   isReady?: boolean;
   /** v3+: per-match skin lock. Stripped on v2/v1 emits. */
   lockedSkin?: boolean;
+  /** v4+: connection lost. Stripped on v3/v2/v1 emits. */
+  away?: boolean;
 }
 
 export interface RoomStateColorSynergy {

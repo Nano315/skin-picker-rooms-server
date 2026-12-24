@@ -4,7 +4,8 @@
  * Version History:
  * - v1 (legacy): Original format, no version field
  * - v2: Added version field, standardized naming
- * - v3 (current): Added per-member `lockedSkin` to room-state members
+ * - v3: Added per-member `lockedSkin` to room-state members
+ * - v4 (current): Added per-member `away` to room-state members
  *
  * Breaking Changes v1 → v2:
  * - All versioned events now include `version` field
@@ -14,10 +15,13 @@
  *
  * Breaking Changes v2 → v3:
  * - room-state.members[].lockedSkin (boolean) added
+ *
+ * Breaking Changes v3 → v4:
+ * - room-state.members[].away (boolean) added
  */
 
 // Current version - clients should declare this or higher
-export const CURRENT_EVENT_VERSION = 3;
+export const CURRENT_EVENT_VERSION = 4;
 
 // Minimum supported version (for backwards compat)
 export const MIN_SUPPORTED_VERSION = 1;
@@ -72,6 +76,8 @@ export interface RoomMember {
   isReady?: boolean;
   /** v3+: when true the member's skin is held for this match. Stripped on v2/v1 emits. */
   lockedSkin?: boolean;
+  /** v4+: connection lost, the member may still come back. Stripped on v3/v2/v1 emits. */
+  away?: boolean;
 }
 
 export interface SynergyInfo {
@@ -113,7 +119,7 @@ export interface RoomStateV1 {
 }
 
 /**
- * V2 (current) - With version field
+ * V2 - With version field
  */
 export interface RoomStateV2 extends VersionedPayload {
   version: 2;
@@ -134,7 +140,7 @@ export interface RoomStateV2 extends VersionedPayload {
 }
 
 /**
- * V3 (current) - members include lockedSkin
+ * V3 - members include lockedSkin
  */
 export interface RoomStateV3 extends VersionedPayload {
   version: 3;
@@ -154,7 +160,18 @@ export interface RoomStateV3 extends VersionedPayload {
   syncMode?: string;
 }
 
-export type VersionedRoomStatePayload = RoomStateV1 | RoomStateV2 | RoomStateV3;
+/**
+ * V4 (current) - members include away
+ */
+export interface RoomStateV4 extends Omit<RoomStateV3, "version"> {
+  version: 4;
+}
+
+export type VersionedRoomStatePayload =
+  | RoomStateV1
+  | RoomStateV2
+  | RoomStateV3
+  | RoomStateV4;
 
 // ============================================
 // group-apply-combo Event Versions
@@ -205,7 +222,7 @@ export type VersionedGroupApplyComboPayload = GroupApplyComboV1 | GroupApplyComb
 // Helper Types
 // ============================================
 
-export type EventVersion = 1 | 2 | 3;
+export type EventVersion = 1 | 2 | 3 | 4;
 
 export function isV2Payload(payload: unknown): payload is VersionedPayload {
   return (

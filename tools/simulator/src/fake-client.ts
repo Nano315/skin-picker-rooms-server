@@ -10,10 +10,10 @@ import { pickOneOptimalChampion } from "./auto-draft";
 
 const SERVER_URL = "http://localhost:4000";
 const CONNECT_TIMEOUT = 5000;
-// Bumped from "2" to "3" so room-state payloads include the per-member
-// `lockedSkin` field — the simulator now displays it in its room view and
-// re-syncs its local lock state from the canonical server payload.
-const CLIENT_VERSION = "3";
+// room-state payloads then include the per-member `lockedSkin` (v3) and `away`
+// (v4) fields. The simulator displays both in its room view and re-syncs its
+// local lock state from the canonical server payload.
+const CLIENT_VERSION = "4";
 
 // ANSI color codes for terminal output
 const COLORS = [
@@ -808,7 +808,7 @@ export class FakeClient {
         ? ` skin ${m.skinId}${m.chromaId ? `/c${m.chromaId}` : ""}`
         : "";
       lines.push(
-        `  ${isMe} ${isOwner} ${lock} ${ready}  ${m.name.padEnd(20)} ${champ}${skin}`
+        `  ${isMe} ${isOwner} ${lock} ${ready}  ${m.name.padEnd(20)} ${champ}${skin}${m.away ? " (deconnecte)" : ""}`
       );
     }
     const cs = r.synergy?.colors ?? [];

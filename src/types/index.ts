@@ -62,6 +62,21 @@ export type InviteFailedPayload = {
   reason: "not_identified" | "not_friend" | "rate_limited" | "friend_offline" | "already_in_room";
 };
 
+// Payload for 'decline-room-invite' event (C->S)
+export type DeclineRoomInvitePayload = {
+  fromPuuid: string;
+};
+
+// Payload for 'invite-declined' event (S->C)
+export type InviteDeclinedPayload = {
+  targetPuuid: string;
+};
+
+// Payload for 'room-invite-closed' event (S->C): the room no longer exists
+export type RoomInviteClosedPayload = {
+  roomCode: string;
+};
+
 export type ChromaCombination = {
   color: string;
   members: Array<{ memberId: string; skinId: number; chromaId: number }>;

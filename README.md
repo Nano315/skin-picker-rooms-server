@@ -34,8 +34,8 @@ It is a dedicated companion backend — no UI, no account system. Clients identi
 - **Rooms** — in-memory state per 6-character code; selection updates are broadcast to members in real time.
 - **Synergy engine** — computes shared Skin Lines and shared chroma colors across the room's available options, emitted alongside raw selections so the client can render suggestions.
 - **Presence** — tracks identified clients across their active rooms.
-- **Invitations** — point-to-point delivery of room invites between identified clients, with per-target rate limiting.
-- **Versioning** — event payloads are versioned (`CURRENT_EVENT_VERSION` in `src/types/event-versions.ts`, currently **v3**) and adapted per-client so older and newer app versions can coexist during rollouts. v3 added `members[].lockedSkin` to `room-state` (per-match skin lock); V2 clients still get the field stripped automatically.
+- **Invitations** — point-to-point delivery of room invites between identified clients, with per-target rate limiting. The invited friend can decline (the inviter is told), and is told when the room closes.
+- **Versioning** — event payloads are versioned (`CURRENT_EVENT_VERSION` in `src/types/event-versions.ts`, currently **v4**) and adapted per-client so older and newer app versions can coexist during rollouts. v3 added `members[].lockedSkin` to `room-state` (per-match skin lock) and v4 added `members[].away` (connection lost, may still come back); older clients get the fields they don't know stripped automatically.
 
 ## Getting started (development)
 
