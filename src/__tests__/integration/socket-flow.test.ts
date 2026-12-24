@@ -647,7 +647,49 @@ describe('Socket.io Integration Flow', () => {
     });
   });
 
+  describe('REST error codes', () => {
+    const join = (code: string, name: string) =>
+      request(httpServer).post('/rooms/join').send({ code, name });
+
+    it('gives every refused join its own code', async () => {
+      const roomService = RoomService.getInstance();
+      const room = roomService.getRoom(roomId)!;
+
+      const wrong = await join('ZZZZZZZZ', 'Someone');
+      expect([wrong.status, wrong.body.code]).toEqual([404, 'ROOM_NOT_FOUND']);
+
+      roomService.kickMember(room, member2Id);
+      const banned = await join(roomCode, 'Player2');
+      expect([banned.status, banned.body.code]).toEqual([403, 'BANNED']);
+
+      for (const name of ['A', 'B', 'C', 'D']) await join(roomCode, name);
+      const full = await join(roomCode, 'E');
+      expect([full.status, full.body.code]).toEqual([403, 'ROOM_FULL']);
+    });
+  });
+
   describe('kick-member', () => {
+    it('stays silent when the target has already left', async () => {
+      clientSocket1 = Client(`http://localhost:${port}`, { forceNew: true });
+      const errors: unknown[] = [];
+      clientSocket1.on('error', (e) => errors.push(e));
+      const nextState = () =>
+        new Promise<any>((resolve) => clientSocket1.once('room-state', resolve));
+
+      const auth = { roomId, memberId: member1Id, memberToken: member1Token };
+      const joined = nextState();
+      clientSocket1.emit('join-room', auth);
+      await joined;
+
+      // La reponse a l'evenement suivant prouve que le kick a deja ete traite.
+      const after = nextState();
+      clientSocket1.emit('kick-member', { ...auth, targetMemberId: 'already-gone' });
+      clientSocket1.emit('set-skin-lock', { ...auth, locked: true });
+
+      expect((await after).ownerId).toBe(member1Id);
+      expect(errors).toEqual([]);
+    });
+
     it('disconnects the kicked member with reason "kicked" and broadcasts the new room-state to the rest', (done) => {
       const clientAddress = `http://localhost:${port}`;
       clientSocket1 = Client(clientAddress, { forceNew: true }); // owner

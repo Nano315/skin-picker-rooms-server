@@ -100,6 +100,7 @@ const limiter = rateLimit({
   max: 300,
   standardHeaders: true,
   legacyHeaders: false,
+  message: { error: "Too many requests, try again later", code: ErrorCodes.RATE_LIMITED },
   keyGenerator: clientIpKey,
   skip: () => RATE_LIMIT_DISABLED,
 });
@@ -111,7 +112,7 @@ const createRoomLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many rooms created, try again later" },
+  message: { error: "Too many rooms created, try again later", code: ErrorCodes.RATE_LIMITED },
   keyGenerator: clientIpKey,
   skip: () => RATE_LIMIT_DISABLED,
 });
@@ -123,7 +124,7 @@ const joinRoomLimiter = rateLimit({
   keyGenerator: clientIpKey,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many join attempts, try again later" },
+  message: { error: "Too many join attempts, try again later", code: ErrorCodes.RATE_LIMITED },
   skip: () => RATE_LIMIT_DISABLED,
 });
 
@@ -685,10 +686,10 @@ io.on("connection", (socket) => {
     const target = room.members.get(targetMemberId);
     const result = roomService.kickMember(room, targetMemberId);
     if (!result.ok) {
-      if (result.reason === "self") {
-        throw new AppError(ErrorCodes.UNAUTHORIZED, `Owner cannot kick themselves; use leave-room`, true, { targetMemberId });
-      }
-      throw new AppError(ErrorCodes.MEMBER_NOT_FOUND, `Target member not found`, true, { targetMemberId });
+      // Deja parti : rien a faire. L'app lirait MEMBER_NOT_FOUND comme "tu
+      // n'es plus dans la room" et en sortirait le proprietaire.
+      if (result.reason === "not_found") return;
+      throw new AppError(ErrorCodes.UNAUTHORIZED, `Owner cannot kick themselves; use leave-room`, true, { targetMemberId });
     }
 
     logger.info(`[kick-member] Room ${room.code}: ${member.name} kicked ${target?.name ?? targetMemberId}`);

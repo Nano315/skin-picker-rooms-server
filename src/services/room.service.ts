@@ -1,7 +1,7 @@
 import { randomUUID, randomInt, randomBytes, timingSafeEqual } from "crypto";
 import { Room, Member, ColorSynergy, SkinLineSynergy, ChromaCombination, SkinLineCombination, GroupSkinOption } from "../types";
 import { logger } from "../utils/logger";
-import { AppError, ErrorCodes } from "../utils/errors";
+import { AppError, ErrorCodes, type ErrorCode } from "../utils/errors";
 
 const GROUP_HISTORY_LIMIT = 3;
 
@@ -131,7 +131,7 @@ export class RoomService {
         `[rooms] Plafond global atteint (${MAX_ROOMS}) — creation refusee`
       );
       throw new AppError(
-        ErrorCodes.ROOM_FULL,
+        ErrorCodes.SERVER_FULL,
         "Server at capacity, try again later",
         true,
         { roomCount: this.rooms.size }
@@ -202,21 +202,21 @@ export class RoomService {
     return this.roomsByCode.get(code);
   }
 
-  public joinRoom(code: string, memberName: string): { room: Room; member: Member } | { error: string, status: number } {
+  public joinRoom(code: string, memberName: string): { room: Room; member: Member } | { error: string, status: number, code: ErrorCode } {
     const room = this.roomsByCode.get(code);
     if (!room) {
-      return { error: "Room not found", status: 404 };
+      return { error: "Room not found", status: 404, code: ErrorCodes.ROOM_NOT_FOUND };
     }
 
     if (room.bannedNames.has(normalizeName(memberName))) {
       logger.warn(
         `[join] Refus: ${memberName} a ete exclu de la room ${room.code}`
       );
-      return { error: "You have been removed from this room", status: 403 };
+      return { error: "You have been removed from this room", status: 403, code: ErrorCodes.BANNED };
     }
 
     if (room.members.size >= 5) {
-      return { error: "Room is full", status: 403 };
+      return { error: "Room is full", status: 403, code: ErrorCodes.ROOM_FULL };
     }
 
     const memberId = randomUUID();
