@@ -13,6 +13,7 @@ import type {
   RoomStateV2,
   RoomStateV3,
   RoomStateV4,
+  RoomStateV5,
   GroupApplyComboV1,
   GroupApplyComboV2,
   RoomMember,
@@ -108,18 +109,31 @@ interface RoomStateData {
 export function createRoomStatePayload(
   data: RoomStateData,
   clientVersion: EventVersion
-): RoomStateV1 | RoomStateV2 | RoomStateV3 | RoomStateV4 {
-  if (clientVersion >= 4) {
+): RoomStateV1 | RoomStateV2 | RoomStateV3 | RoomStateV4 | RoomStateV5 {
+  if (clientVersion >= 5) {
     return {
-      version: 4,
+      version: 5,
       ...data,
     };
   }
 
-  // v3 and below: strip away from members.
-  const withoutAway: RoomStateData = {
+  // v4 and below: strip vote from members.
+  const withoutVote: RoomStateData = {
     ...data,
-    members: data.members.map(({ away: _a, ...rest }) => rest),
+    members: data.members.map(({ vote: _v, ...rest }) => rest),
+  };
+
+  if (clientVersion >= 4) {
+    return {
+      version: 4,
+      ...withoutVote,
+    };
+  }
+
+  // v3 and below: strip away too.
+  const withoutAway: RoomStateData = {
+    ...withoutVote,
+    members: withoutVote.members.map(({ away: _a, ...rest }) => rest),
   };
 
   if (clientVersion >= 3) {

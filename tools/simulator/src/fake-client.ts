@@ -13,7 +13,7 @@ const CONNECT_TIMEOUT = 5000;
 // room-state payloads then include the per-member `lockedSkin` (v3) and `away`
 // (v4) fields. The simulator displays both in its room view and re-syncs its
 // local lock state from the canonical server payload.
-const CLIENT_VERSION = "4";
+const CLIENT_VERSION = "5";
 
 // ANSI color codes for terminal output
 const COLORS = [

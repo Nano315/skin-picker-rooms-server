@@ -615,6 +615,45 @@ describe('RoomService', () => {
       }
     });
 
+    it('lets the votes decide between themes shared by as many players', () => {
+      const { room, members } = roomWith(
+        [line(10), line(20), color('Blue'), color('Red')],
+        [line(10), line(20), color('Blue'), color('Red')],
+        [line(10), line(20), color('Blue')]
+      );
+      service.setVote(room, members[0], { color: 'Blue' });
+      expect(draws(room)).toEqual(['Blue']);
+
+      service.setVote(room, members[1], { skinLineId: 20 });
+      service.setVote(room, members[2], { skinLineId: 20 });
+      expect(draws(room)).toEqual(['Line 20']);
+
+      // Rouge ne va qu'a deux joueurs : voter pour lui ne change pas le tirage.
+      members.forEach((m) => service.setVote(room, m));
+      service.setVote(room, members[0], { color: 'Red' });
+      expect(draws(room)).toEqual(['Line 10', 'Line 20']);
+    });
+
+    it('keeps a vote only while the player can wear its theme', () => {
+      const { room, members } = roomWith([line(10)], [line(10), line(20)], [line(20)]);
+      const [owner, kira, zed] = members;
+      expect(service.setVote(room, owner, { skinLineId: 20 })).toBe(false);
+      expect(service.setVote(room, owner, { skinLineId: 10 })).toBe(true);
+      expect(service.setVote(room, kira, { skinLineId: 20 })).toBe(true);
+
+      // Appliquer un theme n'efface pas les votes : le prochain tirage les lit.
+      service.applySkinLineSynergy(room, 10);
+      expect(kira.vote).toEqual({ skinLineId: 20 });
+
+      zed.options = [];
+      service.recomputeSynergy(room);
+      expect([owner.vote, kira.vote]).toEqual([{ skinLineId: 10 }, undefined]);
+
+      kira.options = [];
+      service.recomputeSynergy(room);
+      expect(owner.vote).toBeUndefined();
+    });
+
     it.each([
       ['has not locked in yet ("Start without Zed")', { championId: 0, isReady: false }],
       ['owns no skin', {}],

@@ -45,6 +45,16 @@ export interface RequestGroupRerollPayload {
   sourceMemberId?: string;
 }
 
+/** v5+ : le theme que ce joueur aimerait. Ni couleur ni gamme : il retire son vote. */
+export interface VoteThemePayload {
+  roomId: string;
+  memberId: string;
+  memberToken: string;
+  color?: string;
+  skinLineId?: number;
+}
+
+/** Clients jusqu'a v4 : remplace par `vote-theme`. */
 export interface SuggestColorPayload {
   roomId: string;
   memberId: string;
@@ -139,6 +149,7 @@ export interface ClientToServerEvents {
   "owned-options": (payload: OwnedOptionsPayload) => void;
   "request-group-reroll": (payload: RequestGroupRerollPayload) => void;
   "suggest-color": (payload: SuggestColorPayload) => void;
+  "vote-theme": (payload: VoteThemePayload) => void;
   "apply-skin-line-synergy": (payload: ApplySkinLineSynergyPayload) => void;
   "set-skin-lock": (payload: SetSkinLockPayload) => void;
   "kick-member": (payload: KickMemberPayload) => void;

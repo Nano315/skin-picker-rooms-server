@@ -6,6 +6,7 @@ import type {
   OwnedOptionsPayload,
   RequestGroupRerollPayload,
   SuggestColorPayload,
+  VoteThemePayload,
   ApplySkinLineSynergyPayload,
   SetSkinLockPayload,
   KickMemberPayload,
@@ -348,6 +349,42 @@ export function validateSuggestColorPayload(
       memberToken: p.memberToken,
       skinId: p.skinId,
       chromaId: p.chromaId,
+    },
+  };
+}
+
+/**
+ * Validates VoteThemePayload.
+ */
+export function validateVoteThemePayload(
+  payload: unknown,
+  eventName = "vote-theme"
+): ValidationResult<VoteThemePayload> {
+  if (!payload || typeof payload !== "object") {
+    logger.warn(`[${eventName}] Invalid payload: not an object`);
+    return { valid: false };
+  }
+
+  const p = payload as Record<string, unknown>;
+
+  if (
+    !hasValidIdentity(p) ||
+    (p.color !== undefined && !isNonEmptyString(p.color, MAX_COLOR_LENGTH)) ||
+    (p.skinLineId !== undefined && !isBoundedInt(p.skinLineId)) ||
+    (p.color !== undefined && p.skinLineId !== undefined)
+  ) {
+    logger.warn(`[${eventName}] Invalid payload: missing or out-of-range fields`);
+    return { valid: false };
+  }
+
+  return {
+    valid: true,
+    payload: {
+      roomId: p.roomId,
+      memberId: p.memberId,
+      memberToken: p.memberToken,
+      color: p.color as string | undefined,
+      skinLineId: p.skinLineId as number | undefined,
     },
   };
 }

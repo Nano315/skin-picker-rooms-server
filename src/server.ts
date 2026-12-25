@@ -13,6 +13,7 @@ import {
   validateOwnedOptionsPayload,
   validateRequestGroupRerollPayload,
   validateApplySkinLineSynergyPayload,
+  validateVoteThemePayload,
   validateSetSkinLockPayload,
   validateKickMemberPayload,
 } from "./utils/validation";
@@ -39,12 +40,14 @@ import type {
   OwnedOptionsPayload,
   RequestGroupRerollPayload,
   SuggestColorPayload,
+  VoteThemePayload,
   ApplySkinLineSynergyPayload,
   SetSkinLockPayload,
   KickMemberPayload,
   IdentifyPayload,
   SendRoomInvitePayload,
   DeclineRoomInvitePayload,
+  LobbyMembersPayload,
 } from "./types";
 
 const app = express();
@@ -196,6 +199,20 @@ function closeOrphanInvites(): void {
     pendingInvites.delete(key);
     const [, targetPuuid] = key.split(":");
     io.to(`user:${targetPuuid}`).emit("room-invite-closed", { roomCode });
+  }
+}
+
+/** Le plus grand salon League : une partie perso, avec ses spectateurs. */
+const MAX_LOBBY_MEMBERS = 20;
+
+/** Dit a chacun de ces joueurs qui, dans son salon League, a l'app ouverte. */
+function sendLobbyMates(puuids: Iterable<string>): void {
+  for (const puuid of new Set(puuids)) {
+    const mates = presenceManager.getLobbyMates(puuid).map((mate) => ({
+      puuid: mate,
+      summonerName: presenceManager.getSummonerName(mate) ?? "",
+    }));
+    io.to(`user:${puuid}`).emit("lobby-mates", { mates });
   }
 }
 
@@ -485,8 +502,11 @@ io.on("connection", (socket) => {
           }
         }
 
+        const mates = presenceManager.getLobbyMates(puuid);
+
         // Clear presence after notifications
         presenceManager.disconnect(socket.id);
+        sendLobbyMates(mates);
         logger.info(`[identify] ${summonerName} (${redactPuuid(puuid)}) disconnected`);
       }
     } catch (err) {
@@ -632,6 +652,20 @@ io.on("connection", (socket) => {
         )
       );
 
+      // Les clients depuis v5 ne lisent que les votes : la suggestion en est un.
+      const option = sender.options?.find(
+        (o) => o.skinId === skinId && o.chromaId === chromaId
+      );
+      if (
+        (option?.auraColor && roomService.setVote(room, sender, { color: option.auraColor })) ||
+        (option?.skinLineId && roomService.setVote(room, sender, { skinLineId: option.skinLineId }))
+      ) {
+        const serializedRoom = roomService.serializeRoom(room);
+        emitVersionedToRoom(io, roomId, "room-state", (version) =>
+          createRoomStatePayload(serializedRoom, version)
+        );
+      }
+
       // Send acknowledgment to sender
       if (ack) {
         ack({ success: true });
@@ -642,6 +676,46 @@ io.on("connection", (socket) => {
       if (ack) ack({ success: false, error: 'Internal server error' });
     }
   });
+
+  // --- Vote de theme : chacun dit ce qu'il aimerait, le proprietaire tranche ---
+  socket.on("vote-theme", safeHandler<VoteThemePayload>("vote-theme", (payload) => {
+    const { roomId, memberId, memberToken, color, skinLineId } = payload;
+
+    const room = roomService.getRoom(roomId);
+    if (!room) {
+      throw new AppError(ErrorCodes.ROOM_NOT_FOUND, `Room ${roomId} not found`, true, { roomId });
+    }
+
+    const member = room.members.get(memberId);
+    if (!member) {
+      throw new AppError(ErrorCodes.MEMBER_NOT_FOUND, `Member ${memberId} not found`, true, { roomId, memberId });
+    }
+
+    assertMemberAuth(member, memberToken, "vote-theme");
+
+    // Refuse sans erreur : le theme a pu disparaitre juste avant le clic.
+    const withdrawn = color === undefined && skinLineId === undefined;
+    if (!roomService.setVote(room, member, withdrawn ? undefined : { color, skinLineId })) return;
+
+    // Les clients jusqu'a v4 ne connaissent que la suggestion d'un skin.
+    const option = member.options?.find((o) =>
+      color !== undefined ? o.auraColor === color : o.skinLineId === skinLineId
+    );
+    if (!withdrawn && option) {
+      const { skinId, chromaId } = option;
+      emitVersionedToRoom(io, roomId, "color-suggestion-received", (version) =>
+        createColorSuggestionPayload(
+          { memberId, memberName: member.name, skinId, chromaId },
+          version
+        )
+      );
+    }
+
+    const serializedRoom = roomService.serializeRoom(room);
+    emitVersionedToRoom(io, roomId, "room-state", (version) =>
+      createRoomStatePayload(serializedRoom, version)
+    );
+  }, validateVoteThemePayload));
 
   // --- Apply Skin Line Synergy (Story 6.6) ---
   socket.on("apply-skin-line-synergy", safeHandler<ApplySkinLineSynergyPayload>("apply-skin-line-synergy", (payload) => {
@@ -834,6 +908,27 @@ io.on("connection", (socket) => {
     }
   });
 
+  // --- Salon League : qui d'autre y est, avec l'app ouverte ---
+  socket.on("lobby-members", (payload: LobbyMembersPayload) => {
+    try {
+      // Handler hors safeHandler : rate limit explicite.
+      if (!rateLimiter.allow("lobby-members")) return;
+
+      const puuid = presenceManager.getPuuidBySocketId(socket.id);
+      if (!puuid || !Array.isArray(payload?.puuids)) return;
+
+      // Ceux qui n'y sont plus doivent l'apprendre autant que les nouveaux.
+      const before = presenceManager.getLobbyMates(puuid);
+      presenceManager.setLobby(
+        puuid,
+        payload.puuids.slice(0, MAX_LOBBY_MEMBERS).filter(isValidPuuid)
+      );
+      sendLobbyMates([puuid, ...before, ...presenceManager.getLobbyMates(puuid)]);
+    } catch (err) {
+      logger.error("[lobby] Error processing lobby members", err);
+    }
+  });
+
   // --- Room Invitations (Story 4.5) ---
   socket.on("send-room-invite", (payload: SendRoomInvitePayload) => {
     try {
@@ -870,11 +965,13 @@ io.on("connection", (socket) => {
         return;
       }
 
-      // 2. Verify target is a friend of sender (security)
-      const senderFriends = presenceManager.getFriends(senderPuuid);
-      if (!senderFriends || !senderFriends.includes(targetPuuid)) {
+      // 2. Verify target is a friend of sender, or in their League lobby (security)
+      if (
+        !presenceManager.getFriends(senderPuuid)?.includes(targetPuuid) &&
+        !presenceManager.getLobbyMates(senderPuuid).includes(targetPuuid)
+      ) {
         socket.emit("invite-failed", { reason: "not_friend" });
-        logger.warn(`[invite] ${senderPuuid} tried to invite non-friend ${targetPuuid}`);
+        logger.warn(`[invite] ${redactPuuid(senderPuuid)} tried to invite non-friend ${redactPuuid(targetPuuid)}`);
         return;
       }
 
@@ -883,14 +980,14 @@ io.on("connection", (socket) => {
       const lastInvite = inviteRateLimits.get(rateLimitKey);
       if (lastInvite && Date.now() - lastInvite < INVITE_RATE_LIMIT_MS) {
         socket.emit("invite-failed", { reason: "rate_limited" });
-        logger.debug(`[invite] Rate limited: ${senderPuuid} -> ${targetPuuid}`);
+        logger.debug(`[invite] Rate limited: ${redactPuuid(senderPuuid)} -> ${redactPuuid(targetPuuid)}`);
         return;
       }
 
       // 4. Check target is online
       if (!presenceManager.isOnline(targetPuuid)) {
         socket.emit("invite-failed", { reason: "friend_offline" });
-        logger.debug(`[invite] Target offline: ${targetPuuid}`);
+        logger.debug(`[invite] Target offline: ${redactPuuid(targetPuuid)}`);
         return;
       }
 
@@ -905,7 +1002,7 @@ io.on("connection", (socket) => {
         const targetMembership = targetSocketId ? socketToMember.get(targetSocketId) : null;
         if (targetMembership && targetMembership.roomId === room.id) {
           socket.emit("invite-failed", { reason: "already_in_room" });
-          logger.debug(`[invite] Target ${targetPuuid} already in room ${roomCode}`);
+          logger.debug(`[invite] Target ${redactPuuid(targetPuuid)} already in room ${roomCode}`);
           return;
         }
       }
@@ -925,7 +1022,7 @@ io.on("connection", (socket) => {
       inviteRateLimits.set(rateLimitKey, Date.now());
       pendingInvites.set(rateLimitKey, roomCode);
 
-      logger.info(`[invite] ${senderName} invited ${targetPuuid} to room ${roomCode}`);
+      logger.info(`[invite] ${senderName} invited ${redactPuuid(targetPuuid)} to room ${roomCode}`);
     } catch (err) {
       logger.error("[invite] Error processing invite", err);
     }

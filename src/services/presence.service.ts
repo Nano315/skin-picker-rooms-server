@@ -25,6 +25,9 @@ class PresenceManager {
   // PUUID -> friends list (stored during identify for offline notifications)
   private friendsMap = new Map<string, string[]>();
 
+  // PUUID -> players of their League lobby, as they declare it
+  private lobbies = new Map<string, string[]>();
+
   /**
    * Register a user's presence after identity verification.
    * Rejette si un autre socket est deja identifie sur ce PUUID, afin d'empecher
@@ -62,6 +65,7 @@ class PresenceManager {
     if (previousPuuid && previousPuuid !== puuid) {
       this.connections.delete(previousPuuid);
       this.friendsMap.delete(previousPuuid);
+      this.lobbies.delete(previousPuuid);
       socket.leave(`user:${previousPuuid}`);
       logger.info(
         `[presence] Socket ${socket.id} re-identified: released previous PUUID ${redactPuuid(previousPuuid)}`
@@ -96,6 +100,7 @@ class PresenceManager {
     this.connections.delete(puuid);
     this.socketToPuuid.delete(socketId);
     this.friendsMap.delete(puuid);
+    this.lobbies.delete(puuid);
 
     logger.info(`[presence] ${redactPuuid(puuid)} disconnected`);
     return puuid;
@@ -157,6 +162,21 @@ class PresenceManager {
    */
   getFriends(puuid: string): string[] | null {
     return this.friendsMap.get(puuid) ?? null;
+  }
+
+  /** Store the League lobby a user says they are in */
+  setLobby(puuid: string, members: string[]): void {
+    this.lobbies.set(puuid, members);
+  }
+
+  /**
+   * Online players in the same League lobby. Both must have declared the other:
+   * knowing someone's PUUID must not be enough to see them online or invite them.
+   */
+  getLobbyMates(puuid: string): string[] {
+    return (this.lobbies.get(puuid) ?? []).filter(
+      (mate) => mate !== puuid && this.lobbies.get(mate)?.includes(puuid)
+    );
   }
 
   /**

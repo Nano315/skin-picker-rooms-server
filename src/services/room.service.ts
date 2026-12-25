@@ -1,5 +1,5 @@
 import { randomUUID, randomInt, randomBytes, timingSafeEqual } from "crypto";
-import { Room, Member, ColorSynergy, SkinLineSynergy, ChromaCombination, SkinLineCombination, GroupSkinOption } from "../types";
+import { Room, Member, ColorSynergy, SkinLineSynergy, ChromaCombination, SkinLineCombination, GroupSkinOption, ThemeVote } from "../types";
 import { logger } from "../utils/logger";
 import { AppError, ErrorCodes, type ErrorCode } from "../utils/errors";
 
@@ -64,6 +64,15 @@ export const ROOM_SWEEP_INTERVAL_MS = 60 * 1000;
  */
 function normalizeName(name: string): string {
   return name.trim().toLowerCase();
+}
+
+/** Ce que l'equipe peut porter ensemble : une gamme de skins ou une couleur. */
+type Theme = SkinLineSynergy | ColorSynergy;
+
+function isVoteFor(vote: ThemeVote | undefined, theme: Theme): boolean {
+  return theme.type === "skinLine"
+    ? vote?.skinLineId === theme.skinLineId
+    : vote?.color === theme.color;
 }
 
 function generateMemberToken(): string {
@@ -464,6 +473,7 @@ export class RoomService {
 
     if (readyMembers.length < 2) { // Cannot have a synergy with less than 2 people.
       room.synergy = { colors: [], skinLines: [] };
+      this.dropDeadVotes(room);
       return;
     }
 
@@ -574,12 +584,43 @@ export class RoomService {
     );
 
     room.synergy = { colors: synergies, skinLines: finalSkinLineSynergies };
+    this.dropDeadVotes(room);
 
     if (synergies.length > 0) {
       logger.debug(`[Synergy] Room ${room.code}: Found ${synergies.length} color synergies (Best: ${synergies[0].color})`);
     }
     if (finalSkinLineSynergies.length > 0) {
       logger.debug(`[Synergy] Room ${room.code}: Found ${finalSkinLineSynergies.length} skin line synergies (Best: ${finalSkinLineSynergies[0].skinLineName}, coverage: ${finalSkinLineSynergies[0].coverage})`);
+    }
+  }
+
+  /** Tous les themes que la room peut partager, gammes d'abord. */
+  private themes(room: Room): Theme[] {
+    return [...(room.synergy?.skinLines ?? []), ...(room.synergy?.colors ?? [])];
+  }
+
+  /**
+   * Note le theme que ce joueur aimerait, ou l'oublie (`undefined`).
+   * @returns false si le joueur ne peut pas porter ce theme : son vote ne change pas.
+   */
+  public setVote(room: Room, member: Member, vote?: ThemeVote): boolean {
+    if (vote && !this.canWear(room, member, vote)) return false;
+    member.vote = vote;
+    return true;
+  }
+
+  private canWear(room: Room, member: Member, vote: ThemeVote): boolean {
+    return this.themes(room).some(
+      (t) => isVoteFor(vote, t) && t.members.includes(member.id)
+    );
+  }
+
+  /** Un vote tombe des que son theme n'existe plus, ou que le joueur ne peut plus le porter. */
+  private dropDeadVotes(room: Room): void {
+    for (const member of room.members.values()) {
+      if (member.vote && !this.canWear(room, member, member.vote)) {
+        member.vote = undefined;
+      }
     }
   }
 
@@ -773,14 +814,11 @@ export class RoomService {
 
   /**
    * Tire un theme parmi ceux qui reunissent le plus de joueurs. A egalite :
-   * d'abord un theme absent des dernieres combinaisons, puis une gamme plutot
-   * qu'une couleur.
+   * d'abord un theme absent des dernieres combinaisons, puis le plus vote, puis
+   * une gamme plutot qu'une couleur.
    */
-  private pickTheme(room: Room): SkinLineSynergy | ColorSynergy | null {
-    const themes = [
-      ...(room.synergy?.skinLines ?? []),
-      ...(room.synergy?.colors ?? []),
-    ];
+  private pickTheme(room: Room): Theme | null {
+    const themes = this.themes(room);
     if (themes.length === 0) return null;
 
     const most = Math.max(...themes.map((t) => t.members.length));
@@ -791,8 +829,12 @@ export class RoomService {
         : !room.history.some((h) => h.color === t.color)
     );
     const candidates = fresh.length > 0 ? fresh : best;
-    const lines = candidates.filter((t) => t.type === "skinLine");
-    const pool = lines.length > 0 ? lines : candidates;
+    const votes = (t: Theme) =>
+      Array.from(room.members.values()).filter((m) => isVoteFor(m.vote, t)).length;
+    const mostVotes = Math.max(...candidates.map(votes));
+    const voted = candidates.filter((t) => votes(t) === mostVotes);
+    const lines = voted.filter((t) => t.type === "skinLine");
+    const pool = lines.length > 0 ? lines : voted;
     return pool[randomInt(0, pool.length)];
   }
 

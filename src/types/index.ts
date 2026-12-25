@@ -1,3 +1,5 @@
+import type { ThemeVote } from "./event-versions";
+
 export type GroupSkinOption = {
   skinId: number;
   chromaId: number; // 0 = base
@@ -35,6 +37,16 @@ export type FriendOnlinePayload = {
 // Payload for 'friend-offline' event (S->C)
 export type FriendOfflinePayload = {
   puuid: string;
+};
+
+// Payload for 'lobby-members' event (C->S): the League lobby the player is in
+export type LobbyMembersPayload = {
+  puuids: string[];
+};
+
+// Payload for 'lobby-mates' event (S->C): those of them with the app open
+export type LobbyMatesPayload = {
+  mates: Array<{ puuid: string; summonerName: string }>;
 };
 
 // --- Room Invitation Types (Story 4.5) ---
@@ -103,6 +115,9 @@ export type Member = {
   // current game. Auto-apply / synergy generation skip them and keep their
   // current skin in the resulting picks.
   lockedSkin: boolean;
+
+  // Team theme this member would like. Dropped as soon as they can't wear it.
+  vote?: ThemeVote;
 
   // Monotonic timestamp used to pick the next owner when the current one
   // leaves: the oldest remaining member (smallest joinedAt) is promoted.

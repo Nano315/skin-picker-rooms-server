@@ -15,6 +15,7 @@ describe("PresenceManager", () => {
     (presenceManager as any).connections.clear();
     (presenceManager as any).socketToPuuid.clear();
     (presenceManager as any).friendsMap.clear();
+    (presenceManager as any).lobbies.clear();
   });
 
   describe("identify", () => {
@@ -144,6 +145,34 @@ describe("PresenceManager", () => {
       presenceManager.identify(mockSocket as any, "puuid-123", "Player1");
 
       expect(presenceManager.getFriends("puuid-123")).toBeNull();
+    });
+  });
+
+  describe("League lobby", () => {
+    const socket = createMockSocket("socket-1");
+
+    beforeEach(() => {
+      presenceManager.identify(socket as any, "puuid-1", "Player1");
+      presenceManager.identify(createMockSocket("socket-2") as any, "puuid-2", "Player2");
+      presenceManager.setLobby("puuid-1", ["puuid-1", "puuid-2"]);
+    });
+
+    it("brings two players together only when both say they share it", () => {
+      expect(presenceManager.getLobbyMates("puuid-1")).toEqual([]);
+      expect(presenceManager.getLobbyMates("puuid-2")).toEqual([]);
+
+      presenceManager.setLobby("puuid-2", ["puuid-1", "puuid-2"]);
+      expect(presenceManager.getLobbyMates("puuid-1")).toEqual(["puuid-2"]);
+      expect(presenceManager.getLobbyMates("puuid-2")).toEqual(["puuid-1"]);
+    });
+
+    it.each([
+      ["leaves", () => presenceManager.disconnect("socket-1")],
+      ["changes account", () => presenceManager.identify(socket as any, "puuid-3", "Player3")],
+    ])("forgets a player who %s", (_case, go) => {
+      presenceManager.setLobby("puuid-2", ["puuid-1", "puuid-2"]);
+      go();
+      expect(presenceManager.getLobbyMates("puuid-2")).toEqual([]);
     });
   });
 

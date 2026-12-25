@@ -522,6 +522,33 @@ describe('Socket.io Integration Flow', () => {
       expect(combos).toHaveLength(1);
     });
 
+    it('shows a vote to recent apps, and as a suggestion to older ones', async () => {
+      // Le proprietaire a la nouvelle app, l'autre joueur l'ancienne.
+      clientSocket1.disconnect();
+      clientSocket1 = Client(`http://localhost:${port}`, { forceNew: true, query: { clientVersion: 5 } });
+      await send(clientSocket1, 'join-room', owner());
+      await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
+      await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
+      const votes = (state: any) =>
+        [member1Id, member2Id].map((id) => state.members.find((m: any) => m.id === id).vote);
+
+      const suggestion = next(clientSocket2, 'color-suggestion-received');
+      const voted = await send(clientSocket1, 'vote-theme', { ...owner(), skinLineId: 10 });
+      expect(votes(voted)).toEqual([{ skinLineId: 10 }, undefined]);
+      expect(await suggestion).toMatchObject({ memberId: member1Id, skinId: 100 });
+
+      const suggested = await send(clientSocket2, 'suggest-color', { ...player(), skinId: 200, chromaId: 0 });
+      expect(votes(suggested)).toEqual([{ skinLineId: 10 }, { skinLineId: 10 }]);
+
+      const withdrawn = await send(clientSocket1, 'vote-theme', owner());
+      expect(votes(withdrawn)).toEqual([undefined, { skinLineId: 10 }]);
+
+      // Personne ne vote a la place d'un autre.
+      const refused = next(clientSocket1, 'error');
+      clientSocket1.emit('vote-theme', { ...player(), memberToken: member1Token, skinLineId: 10 });
+      expect((await refused).code).toBe('UNAUTHORIZED');
+    });
+
     it('drops the themes of a player who changes champion', async () => {
       await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
       const before = await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
@@ -619,6 +646,32 @@ describe('Socket.io Integration Flow', () => {
       await answer;
 
       expect(declined).toEqual([puuid('friend')]);
+    });
+
+    it('lets two players of the same League lobby invite each other without being friends', async () => {
+      const lobby = { puuids: [puuid('friend'), puuid('stranger')] };
+      const answer = (event: string) => next(strangerSocket, event);
+      const invite = () =>
+        strangerSocket.emit('send-room-invite', { targetPuuid: puuid('friend'), roomCode });
+
+      // Un seul le dit : il ne voit personne, et ne peut inviter personne.
+      let mates = answer('lobby-mates');
+      strangerSocket.emit('lobby-members', lobby);
+      expect((await mates).mates).toEqual([]);
+      const refused = answer('invite-failed');
+      invite();
+      expect((await refused).reason).toBe('not_friend');
+
+      mates = answer('lobby-mates');
+      clientSocket2.emit('lobby-members', lobby);
+      expect((await mates).mates).toEqual([{ puuid: puuid('friend'), summonerName: 'friend' }]);
+      const sent = answer('invite-sent');
+      invite();
+      expect((await sent).targetPuuid).toBe(puuid('friend'));
+
+      mates = answer('lobby-mates');
+      clientSocket2.disconnect();
+      expect((await mates).mates).toEqual([]);
     });
 
     it('tells the invited friend when the room closes', async () => {
