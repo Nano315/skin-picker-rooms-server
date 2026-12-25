@@ -758,7 +758,7 @@ ${BOLD}Sortie :${RESET}
         console.log(`${DIM}Client retiré.${RESET}`);
         return;
       case "x":
-        client.disconnect();
+        client.drop();
         clients.splice(clients.indexOf(client), 1);
         console.log(`${DIM}Client retiré.${RESET}`);
         return;

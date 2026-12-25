@@ -524,9 +524,10 @@ describe('Socket.io Integration Flow', () => {
 
     it('shows a vote to recent apps, and as a suggestion to older ones', async () => {
       // Le proprietaire a la nouvelle app, l'autre joueur l'ancienne.
-      clientSocket1.disconnect();
+      const old = clientSocket1;
       clientSocket1 = Client(`http://localhost:${port}`, { forceNew: true, query: { clientVersion: 5 } });
       await send(clientSocket1, 'join-room', owner());
+      old.disconnect();
       await send(clientSocket1, 'owned-options', { ...owner(), championId: 1, options: [line(10, 100)] });
       await send(clientSocket2, 'owned-options', { ...player(), championId: 2, options: [line(10, 200)] });
       const votes = (state: any) =>
@@ -562,7 +563,8 @@ describe('Socket.io Integration Flow', () => {
   });
 
   describe('a player who loses the connection', () => {
-    const connect = () => Client(`http://localhost:${port}`, { forceNew: true, query: { clientVersion: 4 } });
+    const connect = () =>
+      Client(`http://localhost:${port}`, { forceNew: true, reconnection: false, query: { clientVersion: 4 } });
     const next = (socket: ClientSocket, event: string) =>
       new Promise<any>((resolve) => socket.once(event, resolve));
     const player2 = (state: any) => state.members.find((m: any) => m.id === member2Id);
@@ -580,13 +582,19 @@ describe('Socket.io Integration Flow', () => {
 
     it('is shown as away until they come back', async () => {
       const lost = next(clientSocket1, 'room-state');
-      clientSocket2.disconnect();
+      clientSocket2.io.engine.close();
       expect(player2(await lost).away).toBe(true);
 
       const back = next(clientSocket1, 'room-state');
       clientSocket2 = connect();
       clientSocket2.emit('join-room', { roomId, memberId: member2Id, memberToken: member2Token });
       expect(player2(await back).away).toBe(false);
+    });
+
+    it('leaves at once when the app closes the connection itself', async () => {
+      const left = next(clientSocket1, 'room-state');
+      clientSocket2.disconnect();
+      expect((await left).members.map((m: any) => m.id)).toEqual([member1Id]);
     });
 
     it('stays present when the old socket drops after the new one joined', async () => {

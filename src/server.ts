@@ -255,7 +255,7 @@ function evictMemberSockets(roomId: string, memberId: string): void {
  * Le socket a deja ete retire de `socketToMember` par l'appelant, donc plus
  * aucun evenement ne peut arriver en son nom.
  */
-function handleMemberDisconnect(roomId: string, memberId: string) {
+function handleMemberDisconnect(roomId: string, memberId: string, reason: string) {
   const room = roomService.getRoom(roomId);
   if (!room) return;
 
@@ -263,6 +263,13 @@ function handleMemberDisconnect(roomId: string, memberId: string) {
   // Le marquer absent l'expulserait 90 s plus tard alors qu'il est connecte.
   for (const other of socketToMember.values()) {
     if (other.memberId === memberId) return;
+  }
+
+  // Deconnexion demandee par l'app : c'est un depart. Son `leave-room` arrive
+  // souvent dans le meme paquet, et Socket.IO l'ignore alors.
+  if (reason === "client namespace disconnect") {
+    handleMemberLeave(roomId, memberId, "leave");
+    return;
   }
 
   if (!roomService.markMemberDisconnected(room, memberId)) return;
@@ -468,7 +475,7 @@ io.on("connection", (socket) => {
   // Le nettoyage presence est isole du nettoyage room dans un second try :
   // l'echec de l'un ne doit pas laisser l'autre a moitie fait (fuite d'entree
   // dans presenceManager).
-  socket.on("disconnect", () => {
+  socket.on("disconnect", (reason) => {
     const info = socketToMember.get(socket.id);
     socketToMember.delete(socket.id);
     removeClientVersion(socket.id);
@@ -477,9 +484,9 @@ io.on("connection", (socket) => {
       if (info) {
         logger.debug(`[socket] ${socket.id} disconnected (room ${info.roomId})`);
         // Une chute de socket n'est PAS un depart : elle ouvre un sursis de
-        // reconnexion. Seul `leave-room` (action deliberee) retire tout de
-        // suite. Voir DISCONNECT_GRACE_MS dans room.service.
-        handleMemberDisconnect(info.roomId, info.memberId);
+        // reconnexion. Seul un depart voulu retire tout de suite. Voir
+        // DISCONNECT_GRACE_MS dans room.service.
+        handleMemberDisconnect(info.roomId, info.memberId, reason);
       }
     } catch (err) {
       logger.error(`[disconnect] Room cleanup failed for socket ${socket.id}`, {

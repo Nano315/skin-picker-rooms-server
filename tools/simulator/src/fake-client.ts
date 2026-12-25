@@ -751,6 +751,15 @@ export class FakeClient {
     this.disconnect();
   }
 
+  /** Coupure reseau, sans dire au revoir : le serveur ouvre le sursis de retour. */
+  drop(): void {
+    for (const socket of [this.roomSocket, this.identitySocket]) {
+      socket?.io.reconnection(false);
+      socket?.io.engine.close();
+    }
+    this.disconnect();
+  }
+
   disconnect(): void {
     this.roomSocket?.disconnect();
     this.identitySocket?.disconnect();
