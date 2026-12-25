@@ -58,13 +58,16 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "")
   .split(",")
   .map((o) => o.trim())
   .filter((o) => o.length > 0);
+// L'app installee est servie en file:// : sans cette origine, sa montee en
+// WebSocket est refusee et elle reste en polling, deux fois plus lent.
+allowedOrigins.push("file://");
 if (process.env.NODE_ENV !== "production") {
   allowedOrigins.push("http://localhost:5173", "http://127.0.0.1:5173");
 }
 
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
-    // Requests with no Origin header (Electron file://, curl, server-to-server) are allowed.
+    // Requests with no Origin header (plain HTTP from Electron, curl, server-to-server) are allowed.
     if (!origin) {
       return callback(null, true);
     }

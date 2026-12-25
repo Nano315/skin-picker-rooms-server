@@ -800,6 +800,24 @@ describe('Socket.io Integration Flow', () => {
     });
   });
 
+  it('accepts the WebSocket of the installed app (file://), not that of a website', async () => {
+    const connect = (origin: string) =>
+      new Promise<boolean>((resolve) => {
+        clientSocket1 = Client(`http://localhost:${port}`, {
+          forceNew: true,
+          reconnection: false,
+          transports: ['websocket'],
+          extraHeaders: { origin },
+        });
+        clientSocket1.on('connect', () => resolve(true));
+        clientSocket1.on('connect_error', () => resolve(false));
+      });
+
+    expect(await connect('file://')).toBe(true);
+    clientSocket1.disconnect();
+    expect(await connect('https://example.com')).toBe(false);
+  });
+
   describe('REST error codes', () => {
     const join = (code: string, name: string) =>
       request(httpServer).post('/rooms/join').send({ code, name });
